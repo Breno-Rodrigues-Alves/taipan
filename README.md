@@ -90,6 +90,7 @@ taipanc --explain <file.tp>             enable pedagogical logic mentor insights
 taipanc --highlight <file.tp>           print ANSI-highlighted source
 taipanc -g                                emit debug info (DWARF)
 taipanc --help                           show help
+taipanc --version                        show version
 ```
 
 ## Example valid Taipan 0.1 program
