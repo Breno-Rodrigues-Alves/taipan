@@ -1,5 +1,7 @@
 # Taipan Programming Language — v0.1 Prototype (`taipanc`)
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
 Taipan is a compiled, general-purpose, systems-level programming language with
 English syntax. This is the first ultra-stable prototype compiler (`taipanc`),
 implemented strictly in C17 and x86_64 NASM assembly with **zero external
@@ -154,4 +156,4 @@ lldb example
 
 ## License
 
-Prototype — for educational and experimental use.
+This project is licensed under the MIT License — see the [LICENSE](./LICENSE) file for details.
