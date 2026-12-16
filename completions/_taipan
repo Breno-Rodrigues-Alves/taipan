@@ -22,6 +22,8 @@ _taipan() {
         '--help:Show help'
         '-h:Show help'
         '-o:Output file'
+        '--version:Show version information'
+        '-V:Show version information'
     )
 
     _arguments -s -S \

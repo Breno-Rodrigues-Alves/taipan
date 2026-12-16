@@ -249,6 +249,7 @@ typedef enum {
     TP_DECL_CLASS,
     TP_DECL_EXTERN,     /* extern "C" { ... } */
     TP_DECL_VAR,        /* top-level let */
+    TP_DECL_IMPORT,     /* import <module> */
 } TpDeclKind;
 
 struct TpDecl {
@@ -288,6 +289,11 @@ struct TpDecl {
             TpType     *type;
             TpExpr     *init;
         } var;
+
+        /* import */
+        struct {
+            const char *module;   /* module name, e.g. "io" */
+        } import_;
     } data;
 };
 
@@ -364,6 +370,8 @@ TpDecl  *tp_decl_extern(TaipanArena *arena, TpSourceLoc loc,
                         TpDecl *fns, size_t fn_count);
 TpDecl  *tp_decl_var(TaipanArena *arena, TpSourceLoc loc, bool is_pub,
                      const char *name, TpType *type, TpExpr *init);
+TpDecl  *tp_decl_import(TaipanArena *arena, TpSourceLoc loc,
+                        const char *module);
 
 TpParam *tp_param_create(TaipanArena *arena, TpSourceLoc loc,
                          const char *name, TpType *type, bool is_link);

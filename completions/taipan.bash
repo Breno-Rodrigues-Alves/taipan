@@ -9,7 +9,7 @@ _taipan_completions() {
 
     case "${prev}" in
         taipanc)
-            opts="build run check completions --explain --highlight -g --help -h -o"
+            opts="build run check completions --explain --highlight -g --help -h -o --version -V"
             COMPREPLY=( $(compgen -W "${opts}" -- ${cur}) )
             return 0
             ;;
@@ -30,7 +30,7 @@ _taipan_completions() {
     esac
 
     if [[ ${cur} == -* ]]; then
-        opts="--explain --highlight -g --help -h -o"
+        opts="--explain --highlight -g --help -h -o --version -V"
         COMPREPLY=( $(compgen -W "${opts}" -- ${cur}) )
     else
         opts="build run check completions"

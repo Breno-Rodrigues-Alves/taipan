@@ -648,6 +648,34 @@ static TpDecl *parse_decl(TpParser *p) {
             return tp_decl_var(a, loc, is_pub, s->data.let_.name,
                                s->data.let_.type, s->data.let_.init);
         }
+        case TP_TOK_IMPORT: {
+            parser_next(p); /* import */
+            TpToken *mt = p->has_cur ? &p->cur : NULL;
+            if (!mt || mt->kind != TP_TOK_IDENT) {
+                tp_diag_error("TP-E1016", mt ? &mt->loc : &loc,
+                              "expected module name after 'import'",
+                              "e.g. 'import io'");
+                if (mt) parser_next(p);
+                static const char anon[] = "io";
+                mt = &(TpToken){.kind=TP_TOK_IDENT,.start=anon};
+            }
+            char *module = arena_strndup(a, mt->start, mt->len);
+            parser_next(p);
+            /* support dotted paths: import foo.bar.baz */
+            while (parser_consume(p, TP_TOK_DOT, NULL)) {
+                TpToken *pt = p->has_cur ? &p->cur : NULL;
+                if (!pt || pt->kind != TP_TOK_IDENT) {
+                    tp_diag_error("TP-E1017", pt ? &pt->loc : &loc,
+                                  "expected identifier after '.' in import",
+                                  "provide a module path component");
+                    if (pt) parser_next(p);
+                    break;
+                }
+                /* For v0.1 we keep only the top-level module name. */
+                parser_next(p);
+            }
+            return tp_decl_import(a, loc, module);
+        }
         default:
             tp_diag_error("TP-E1013", &loc,
                           "unexpected top-level declaration",
@@ -691,6 +719,8 @@ void tp_ast_dump(const TpModule *mod, int indent) {
             printf("class %s (%zu fields)\n", d->data.class_.name, d->data.class_.field_count);
         } else if (d->kind == TP_DECL_EXTERN) {
             printf("extern block (%zu fns)\n", d->data.extern_.fn_count);
+        } else if (d->kind == TP_DECL_IMPORT) {
+            printf("import %s\n", d->data.import_.module ? d->data.import_.module : "?");
         } else {
             printf("var %s\n", d->data.var.name ? d->data.var.name : "?");
         }

@@ -84,6 +84,8 @@ typedef struct {
     CgClass     *classes;
     size_t       n_classes;
     size_t       cap_classes;
+    /* true if `import io` is present (enables built-in io.print/io.println) */
+    bool         io_imported;
     /* stack slot holding the QMM queue handle during a `queue` block */
     int          qmm_handle_offset;
     /* current function locals */
@@ -244,6 +246,8 @@ static void cg_collect_strings_stmt(Cg *cg, TpStmt *s) {
             break;
         case TP_STMT_QUEUE:
             cg_collect_strings_stmt(cg, s->data.queue_.body);
+            break;
+        case TP_STMT_ASM:
             break;
         default: break;
     }
@@ -407,6 +411,24 @@ static void cg_expr(Cg *cg, TpExpr *e) {
             break;
         }
         case TP_EXPR_CALL: {
+            /* Built-in io module: io.print(str) / io.println(str) */
+            if (e->data.call.callee->kind == TP_EXPR_MEMBER) {
+                TpExpr *obj = e->data.call.callee->data.member.object;
+                if (obj->kind == TP_EXPR_IDENT &&
+                    strcmp(obj->data.name, "io") == 0) {
+                    const char *field = e->data.call.callee->data.member.field;
+                    if (strcmp(field, "print") == 0 ||
+                        strcmp(field, "println") == 0) {
+                        if (e->data.call.arg_count > 0)
+                            cg_expr(cg, e->data.call.args[0]);
+                        else
+                            emit_puts(&cg->e, "\txor rax, rax\n");
+                        emit_puts(&cg->e, "\tmov rdi, rax\n");
+                        emit_puts(&cg->e, "\tcall puts\n");
+                        break;
+                    }
+                }
+            }
             const char *regs6[] = {"rdi","rsi","rdx","rcx","r8","r9"};
             for (size_t i = 0; i < e->data.call.arg_count; i++) {
                 cg_expr(cg, e->data.call.args[i]);
@@ -887,6 +909,17 @@ int tp_codegen_emit_module(const TpModule *mod, const char *out_path) {
     /* Build class field layouts for member access codegen. */
     cg_build_class_layouts(&cg, mod);
 
+    /* Detect `import io` to enable built-in io.print/io.println. */
+    for (size_t i = 0; i < mod->decl_count; i++) {
+        const TpDecl *d = mod->decls[i];
+        if (d->kind == TP_DECL_IMPORT &&
+            d->data.import_.module &&
+            strcmp(d->data.import_.module, "io") == 0) {
+            cg.io_imported = true;
+            break;
+        }
+    }
+
     emit_puts(&cg.e, "\tsection .rodata\n");
     for (size_t i = 0; i < cg.n_str_lits; i++) {
         const char *s = cg.str_lits[i];
@@ -919,8 +952,14 @@ int tp_codegen_emit_module(const TpModule *mod, const char *out_path) {
     emit_puts(&cg.e, "extern tp_qmm_enter\n");
     emit_puts(&cg.e, "extern tp_qmm_exit\n");
 
+    /* Built-in io module: declare puts for io.print/io.println. */
+    if (cg.io_imported)
+        emit_puts(&cg.e, "extern puts\n");
+
     for (size_t i = 0; i < mod->decl_count; i++) {
         const TpDecl *d = mod->decls[i];
+        if (d->kind == TP_DECL_IMPORT)
+            continue;   /* no code needed for imports */
         if (d->kind == TP_DECL_FN && !d->is_extern)
             cg_fn(&cg, d);
     }

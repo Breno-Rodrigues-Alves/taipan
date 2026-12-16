@@ -123,6 +123,11 @@ static int compile_pipeline(Cli *cli) {
         tp_diag_summary();
         return 1;
     }
+    /* Abort if any syntax errors were emitted during parsing. */
+    if (tp_diag_error_count() > 0) {
+        tp_diag_summary();
+        return 1;
+    }
 
     /* Safety / escape analysis */
     {
@@ -132,6 +137,11 @@ static int compile_pipeline(Cli *cli) {
             if (mod->decls[i]->kind == TP_DECL_FN)
                 tp_safety_check_fn(&sctx, mod->decls[i]);
         }
+    }
+    /* Abort if any safety/QMM errors were emitted. */
+    if (tp_diag_error_count() > 0) {
+        tp_diag_summary();
+        return 1;
     }
 
     if (cli->check_only) {
@@ -208,6 +218,9 @@ int main(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             print_usage(); return 0;
+        } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
+            printf("Taipan 0.1.0 (x86_64-linux-gnu)\n");
+            return 0;
         } else if (strcmp(a, "--explain") == 0) {
             cli.explain = true;
         } else if (strcmp(a, "--highlight") == 0) {

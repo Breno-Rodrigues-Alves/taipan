@@ -349,6 +349,16 @@ TpDecl *tp_decl_var(TaipanArena *arena, TpSourceLoc loc, bool is_pub,
     return d;
 }
 
+TpDecl *tp_decl_import(TaipanArena *arena, TpSourceLoc loc,
+                       const char *module) {
+    TpDecl *d = (TpDecl *)arena_allocz(arena, sizeof(TpDecl), 8);
+    if (d) {
+        d->kind = TP_DECL_IMPORT; d->loc = loc;
+        d->data.import_.module = module;
+    }
+    return d;
+}
+
 TpParam *tp_param_create(TaipanArena *arena, TpSourceLoc loc,
                          const char *name, TpType *type, bool is_link) {
     TpParam *p = (TpParam *)arena_allocz(arena, sizeof(TpParam), 8);
