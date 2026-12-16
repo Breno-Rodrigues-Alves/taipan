@@ -1,0 +1,6 @@
+build/
+taipanc
+libtaipan_rt.a
+*.o
+*.asm
+*.out

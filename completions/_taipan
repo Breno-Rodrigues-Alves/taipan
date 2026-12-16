@@ -1,0 +1,51 @@
+# Zsh completion script for taipanc
+# Place in your fpath (e.g. ~/.zsh/completion/) as `_taipan` and
+# ensure the directory is in $fpath before compinit.
+
+#compdef taipanc
+
+_taipan() {
+    local -a commands
+    local -a opts
+
+    commands=(
+        'build:Compile a .tp file to a native executable'
+        'run:Compile and execute a .tp file'
+        'check:Type/safety check only (no emit)'
+        'completions:Print a shell completion script'
+    )
+
+    opts=(
+        '--explain:Enable pedagogical logic mentor insights'
+        '--highlight:Print ANSI-highlighted source'
+        '-g:Emit debug info (DWARF)'
+        '--help:Show help'
+        '-h:Show help'
+        '-o:Output file'
+    )
+
+    _arguments -s -S \
+        '1: :->command' \
+        '*: :->args' && return 0
+
+    case $state in
+        command)
+            _describe 'taipan command' commands
+            ;;
+        args)
+            case $words[1] in
+                build|run|check)
+                    _files -g '*.tp'
+                    ;;
+                completions)
+                    _values 'shell' bash zsh fish
+                    ;;
+                *)
+                    _describe 'taipan options' opts
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+_taipan "$@"

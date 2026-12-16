@@ -1,0 +1,33 @@
+extern "C" {
+    fn printf(fmt: *u8, val: u64) -> i32
+}
+
+class Node {
+    pub id: u64
+    pub next: Node
+}
+
+fn remove_node(head: link Node, target_id: u64) -> bool {
+    let cursor = head
+    while cursor != null and cursor.id != target_id {
+        cursor = cursor->next
+    }
+    let found = cursor or return false
+    cursor := found.next
+    return true
+}
+
+fn main() {
+    queue short {
+        let n1: Node
+        let n2: Node
+        n1.id = 1
+        n2.id = 2
+        let head: link Node
+        head := n1
+        n1.next := n2
+        let ok = remove_node(head, 2)
+        printf("removed: %d\n", ok)
+    }
+    return 0
+}

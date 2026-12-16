@@ -1,0 +1,71 @@
+{
+  "name": "Taipan",
+  "scopeName": "source.taipan",
+  "fileTypes": ["tp"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#memory" },
+    { "include": "#control" },
+    { "include": "#operators" },
+    { "include": "#literals" },
+    { "include": "#strings" },
+    { "include": "#asm" },
+    { "include": "#functions" },
+    { "include": "#classes" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.taipan", "match": "//.*$" },
+        { "name": "comment.block.taipan", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "keywords": {
+      "name": "keyword.control.taipan",
+      "match": "\\b(import|class|fn|let|pub|priv|self|extern|export|return|throw|true|false|null|when|otherwise|while|and|or|not)\\b"
+    },
+    "types": {
+      "name": "storage.type.taipan",
+      "match": "\\b(u8|u32|u64|i32|i64|f64|bool|void|raw)\\b"
+    },
+    "memory": {
+      "name": "keyword.other.memory.taipan",
+      "match": "\\b(queue|short|medium|persistent|promote|link|null)\\b"
+    },
+    "control": {
+      "name": "keyword.control.flow.taipan",
+      "match": "\\b(try|catch|in|out|clobber)\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.taipan",
+      "match": ":=|->|=>|!|==|!=|<=|>=|<<|>>|&&|\\|\\||[=<>+\\-*/%&|^~!]"
+    },
+    "literals": {
+      "name": "constant.numeric.taipan",
+      "match": "\\b\\d+(\\.\\d+)?\\b"
+    },
+    "strings": {
+      "name": "string.quoted.double.taipan",
+      "begin": "\"", "end": "\"",
+      "patterns": [{ "name": "constant.character.escape.taipan", "match": "\\\\." }]
+    },
+    "asm": {
+      "name": "meta.embedded.block.asm.taipan",
+      "begin": "\\basm\\b\\s*\\(\\s*[a-zA-Z0-9_]+\\)\\s*\\{",
+      "end": "\\}",
+      "patterns": [{ "include": "#keywords" }]
+    },
+    "functions": {
+      "name": "entity.name.function.taipan",
+      "match": "\\bfn\\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+      "captures": { "1": { "name": "entity.name.function.taipan" } }
+    },
+    "classes": {
+      "name": "entity.name.type.class.taipan",
+      "match": "\\bclass\\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+      "captures": { "1": { "name": "entity.name.type.class.taipan" } }
+    }
+  }
+}
