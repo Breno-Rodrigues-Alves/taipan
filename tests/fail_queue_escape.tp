@@ -1,0 +1,18 @@
+class Node {
+    pub id: u64
+}
+
+fn make_link() -> link Node {
+    queue short {
+        let n: Node
+        n.id = 42
+        let p: link Node
+        p := n
+        return p
+    }
+}
+
+fn main() {
+    let p = make_link()
+    return 0
+}

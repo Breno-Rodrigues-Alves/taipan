@@ -28,6 +28,12 @@ typedef struct {
     bool         ok;      /* analysis passed for this expression */
 } TpEscapeResult;
 
+/* Track initialization state of link-typed locals (for TP-E105). */
+typedef struct {
+    const char *name;
+    bool        initialized;
+} LinkVar;
+
 /* The checker context. One per function body. */
 typedef struct {
     TaipanArena *arena;
@@ -38,8 +44,14 @@ typedef struct {
      * for v0.1 prototypes). */
     const char **local_names;
     TpQueueScope *local_scopes;
+    TpType      **local_types;   /* declared type of each local (may be NULL) */
+    bool        *local_is_link;  /* true if the local is link-typed */
     size_t        local_count;
     size_t        local_cap;
+    /* Track initialization of link-typed locals (for TP-E105). */
+    LinkVar      *link_vars;
+    size_t        link_count;
+    size_t        link_cap;
 } TpSafetyCtx;
 
 /* Initialize a safety context for a function. */

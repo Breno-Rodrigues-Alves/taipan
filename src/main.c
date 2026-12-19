@@ -11,6 +11,9 @@
 #include <string.h>
 #include <stdbool.h>
 #include <unistd.h>
+#include <libgen.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 /*--------------------------------------------------------------------------
  * Helpers
@@ -73,7 +76,7 @@ static void print_completions(const char *shell) {
 }
 
 static void print_usage(void) {
-    printf("Taipan Compiler (taipanc) v0.1\n");
+    printf("Taipan Compiler (taipanc) v0.2.0\n");
     printf("Usage: taipanc <command> [options] <file.tp>\n");
     printf("\nCommands:\n");
     printf("  build <file.tp> -o <out>    Compile .tp to a native executable\n");
@@ -84,6 +87,8 @@ static void print_usage(void) {
     printf("  --explain      Enable pedagogical logic mentor insights\n");
     printf("  --highlight    Print ANSI-highlighted source\n");
     printf("  -g             Emit debug info (DWARF)\n");
+    printf("  --emit-asm     Keep the generated .asm file\n");
+    printf("  --keep-temps   Keep all intermediate files (.asm, .o)\n");
     printf("  --help         Show this help\n");
 }
 
@@ -95,14 +100,52 @@ typedef struct {
     bool explain;
     bool highlight;
     bool debug;
+    bool emit_asm;
+    bool keep_temps;
     bool check_only;
     const char *input;
     const char *output;
 } Cli;
 
+/* Resolve the QMM runtime static library path.
+ * Search order: ./libtaipan_rt.a, /usr/local/lib/libtaipan_rt.a, /usr/lib/libtaipan_rt.a */
+static const char *resolve_librt(void) {
+    static const char *candidates[] = {
+        "./libtaipan_rt.a",
+        "/usr/local/lib/libtaipan_rt.a",
+        "/usr/lib/libtaipan_rt.a",
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        struct stat st;
+        if (stat(candidates[i], &st) == 0)
+            return candidates[i];
+    }
+    return NULL;
+}
+
+/* Build a temp path: /tmp/taipan_<pid>_<basename>.<ext> */
+static void temp_path(char *buf, size_t bufsz, pid_t pid,
+                      const char *basename, const char *ext) {
+    snprintf(buf, bufsz, "/tmp/taipan_%d_%s.%s", (int)pid, basename, ext);
+}
+
 static int compile_pipeline(Cli *cli) {
     TaipanArena *arena = arena_create(1 << 22);
     tp_diag_init(cli->explain, cli->highlight);
+
+    pid_t pid = getpid();
+    char basename_buf[256];
+    /* Extract basename from input path for temp file naming. */
+    const char *slash = strrchr(cli->input, '/');
+    const char *base = slash ? slash + 1 : cli->input;
+    /* Strip .tp extension if present. */
+    size_t blen = strlen(base);
+    if (blen > 3 && strcmp(base + blen - 3, ".tp") == 0) {
+        snprintf(basename_buf, sizeof(basename_buf), "%.*s",
+                 (int)(blen - 3), base);
+    } else {
+        snprintf(basename_buf, sizeof(basename_buf), "%s", base);
+    }
 
     char *source = read_file(arena, cli->input);
     if (!source) {
@@ -150,59 +193,90 @@ static int compile_pipeline(Cli *cli) {
         return s;
     }
 
-    /* Codegen */
-    const char *asm_path = cli->output ? cli->output : "/tmp/opencode/taipan_out.asm";
-    /* if output is a binary name, derive asm path */
-    char asm_buf[512];
-    if (cli->output && strstr(cli->output, ".asm") == NULL) {
-        snprintf(asm_buf, sizeof(asm_buf), "%s.asm", cli->output);
-    } else {
-        snprintf(asm_buf, sizeof(asm_buf), "%s", asm_path);
-    }
-    const char *emit_path = cli->output ? asm_buf : asm_path;
+    /* Determine intermediate file paths in /tmp by default. */
+    char asm_path_buf[512];
+    char obj_path_buf[512];
+    char qmm_obj_path_buf[512];
 
-    if (tp_codegen_emit_module(mod, emit_path) != 0) {
+    if (cli->emit_asm || cli->keep_temps) {
+        /* User wants to keep temps: emit next to the output binary (or CWD). */
+        if (cli->output) {
+            snprintf(asm_path_buf, sizeof(asm_path_buf), "%s.asm", cli->output);
+            snprintf(obj_path_buf, sizeof(obj_path_buf), "%s.o", cli->output);
+        } else {
+            snprintf(asm_path_buf, sizeof(asm_path_buf),
+                     "/tmp/opencode/%s.asm", basename_buf);
+            snprintf(obj_path_buf, sizeof(obj_path_buf),
+                     "/tmp/opencode/%s.o", basename_buf);
+        }
+    } else {
+        /* Default: use /tmp/taipan_<pid>_<basename>.* temp files. */
+        temp_path(asm_path_buf, sizeof(asm_path_buf), pid,
+                  basename_buf, "asm");
+        temp_path(obj_path_buf, sizeof(obj_path_buf), pid,
+                  basename_buf, "o");
+    }
+    temp_path(qmm_obj_path_buf, sizeof(qmm_obj_path_buf), pid,
+              "qmm_core", "o");
+
+    /* Codegen: emit NASM assembly with the original .tp source path for DWARF. */
+    if (tp_codegen_emit_module(mod, asm_path_buf, cli->input) != 0) {
         tp_diag_summary();
         return 1;
     }
 
-    /* Assemble the QMM runtime */
-    char qmm_obj_buf[512];
-    snprintf(qmm_obj_buf, sizeof(qmm_obj_buf), "/tmp/opencode/qmm_core.o");
-    char qmm_asm_cmd[1024];
-    snprintf(qmm_asm_cmd, sizeof(qmm_asm_cmd),
-             "nasm -f elf64 -g -F dwarf /home/breno/taipan-0.1/runtime/qmm_core.s -o %s",
-             qmm_obj_buf);
-    if (run_cmd(qmm_asm_cmd) != 0) {
-        tp_diag_error("TP-E4000", NULL, "QMM runtime assembly failed",
-                      "/home/breno/taipan-0.1/runtime/qmm_core.s");
-        return 1;
+    /* Resolve libtaipan_rt.a: ./libtaipan_rt.a, /usr/local/lib/, /usr/lib/ */
+    const char *librt_path = resolve_librt();
+    const char *qmm_link_arg = NULL;
+    if (librt_path) {
+        /* Use prebuilt static archive directly; no need to assemble qmm_core.s */
+        qmm_link_arg = librt_path;
+    } else {
+        /* Fall back to assembling runtime/qmm_core.s from the source tree */
+        char qmm_asm_cmd[1024];
+        snprintf(qmm_asm_cmd, sizeof(qmm_asm_cmd),
+                 "nasm -f elf64 -g -F dwarf runtime/qmm_core.s -o %s",
+                 qmm_obj_path_buf);
+        if (run_cmd(qmm_asm_cmd) != 0) {
+            tp_diag_error("TP-E4000", NULL, "QMM runtime assembly failed",
+                          "runtime/qmm_core.s");
+            return 1;
+        }
+        qmm_link_arg = qmm_obj_path_buf;
     }
 
-    /* Assemble the generated Taipan asm */
-    char obj_buf[512];
-    snprintf(obj_buf, sizeof(obj_buf), "%s.o",
-             cli->output ? cli->output : "taipan_out");
-
+    /* Assemble the generated Taipan asm. */
     char nasm_cmd[1024];
     snprintf(nasm_cmd, sizeof(nasm_cmd),
-             "nasm -f elf64 -g -F dwarf -Werror %s -o %s", emit_path, obj_buf);
+             "nasm -f elf64 -g -F dwarf -Werror %s -o %s",
+             asm_path_buf, obj_path_buf);
     if (run_cmd(nasm_cmd) != 0) {
-        tp_diag_error("TP-E4001", NULL, "nasm assembly failed", emit_path);
+        tp_diag_error("TP-E4001", NULL, "nasm assembly failed", asm_path_buf);
         return 1;
     }
 
-    const char *bin = cli->output ? cli->output : "/tmp/opencode/taipan_out";
+    /* Link. */
     char link_cmd[1024];
+    const char *bin = cli->output ? cli->output : "/tmp/opencode/taipan_out";
     snprintf(link_cmd, sizeof(link_cmd),
-             "clang -no-pie %s %s -o %s -lc", obj_buf, qmm_obj_buf, bin);
+             "clang -no-pie %s %s -o %s -lc", obj_path_buf, qmm_link_arg, bin);
     if (run_cmd(link_cmd) != 0) {
         tp_diag_error("TP-E4002", NULL, "link failed", bin);
         return 1;
     }
 
+    /* Clean up temp intermediates unless user asked to keep them.
+     * (Only unlink the assembled qmm object if we built it ourselves.) */
+    if (!cli->emit_asm && !cli->keep_temps) {
+        unlink(asm_path_buf);
+        unlink(obj_path_buf);
+        if (!librt_path)
+            unlink(qmm_obj_path_buf);
+    }
+
     int s = tp_diag_summary();
-    printf("[taipanc] built %s\n", bin);
+    if (s == 0)
+        printf("[taipanc] built %s\n", bin);
     return s;
 }
 
@@ -211,7 +285,7 @@ static int compile_pipeline(Cli *cli) {
  *------------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
-    Cli cli = { false, false, false, false, NULL, NULL };
+    Cli cli = { false, false, false, false, false, false, NULL, NULL };
 
     int i = 1;
     while (i < argc) {
@@ -219,12 +293,16 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             print_usage(); return 0;
         } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
-            printf("Taipan 0.1.0 (x86_64-linux-gnu)\n");
+            printf("Taipan 0.2.0 (x86_64-linux-gnu)\n");
             return 0;
         } else if (strcmp(a, "--explain") == 0) {
             cli.explain = true;
         } else if (strcmp(a, "--highlight") == 0) {
             cli.highlight = true;
+        } else if (strcmp(a, "--emit-asm") == 0) {
+            cli.emit_asm = true;
+        } else if (strcmp(a, "--keep-temps") == 0) {
+            cli.keep_temps = true;
         } else if (strcmp(a, "-g") == 0) {
             cli.debug = true;
         } else if (strcmp(a, "-o") == 0 && i + 1 < argc) {

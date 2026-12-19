@@ -99,6 +99,9 @@ typedef struct {
     const char **str_lits;
     size_t       n_str_lits;
     size_t       cap_str_lits;
+    /* Peephole optimizer: last two emitted instructions for pattern matching */
+    char        *last_insn1;
+    char        *last_insn2;
 } Cg;
 
 static int cg_next_label(Cg *cg) { return cg->label_seq++; }
@@ -111,13 +114,14 @@ static void cg_dwarf_loc(Cg *cg, const TpSourceLoc *loc) {
     int line = (int)loc->line;
     if (line == cg->source_line) return;
     cg->source_line = line;
-    emit_fmt(&cg->e, "; .loc 1 %d 0\n", line);
+    /* NASM %line directive: %line <line>+<column> "<filename>"
+     * Generates DWARF .debug_line entries that LLDB can resolve. */
+    emit_fmt(&cg->e, "%%line %d+0 \"%s\"\n", line, loc->file);
 }
 
 static void cg_dwarf_file(Cg *cg, const char *file) {
     if (!cg->dwarf || !file) return;
-    static int file_idx = 1;
-    emit_fmt(&cg->e, "; .file %d \"%s\"\n", file_idx++, file);
+    emit_fmt(&cg->e, "%%line 1+0 \"%s\"\n", file);
 }
 
 static int cg_local_offset(Cg *cg, const char *name) {
@@ -362,7 +366,7 @@ static void cg_expr(Cg *cg, TpExpr *e) {
                the left into rbx and combine (per-operator branches pop rbx). */
             emit_puts(&cg->e, "\tpush rax\n");
             cg_expr(cg, r);
-            if (strcmp(op, "+")==0) emit_puts(&cg->e, "\tadd rax, rbx\n");
+            if (strcmp(op, "+")==0) { emit_puts(&cg->e, "\tpop rbx\n"); emit_puts(&cg->e, "\tadd rax, rbx\n"); }
             else if (strcmp(op, "-")==0) { emit_puts(&cg->e, "\tpop r10\n"); emit_puts(&cg->e, "\tsub rax, r10\n"); }
             else if (strcmp(op, "*")==0) { emit_puts(&cg->e, "\tpop r10\n"); emit_puts(&cg->e, "\timul rax, r10\n"); }
             else if (strcmp(op, "/")==0) {
@@ -504,9 +508,13 @@ static void cg_block(Cg *cg, TpStmt *block) {
 
 static void cg_stmt(Cg *cg, TpStmt *s);
 
+static bool is_valid_reg(const char *reg);
+static bool is_stack_pointer(const char *reg);
+
 /* Emit a typed inline asm block. Understands `in(REG) VAR`, `out(REG) VAR`,
- * `clobber REG` directives and raw x86_64 instructions. */
-static void cg_emit_asm_block(Cg *cg, const char *body) {
+ * `clobber REG` directives and raw x86_64 instructions. Validates registers
+ * and clobbers, emitting [TP-E201] on invalid usage. */
+static void cg_emit_asm_block(Cg *cg, const char *body, const TpSourceLoc *loc) {
     typedef struct { const char *reg; const char *var; } Out;
     Out outs[8];
     size_t nout = 0;
@@ -523,11 +531,35 @@ static void cg_emit_asm_block(Cg *cg, const char *body) {
         if (s[0] == '/' && s[1] == '/') continue;
         char reg[16], var[64];
         if (sscanf(s, "in(%15[^)]) %63s", reg, var) == 2) {
+            if (!is_valid_reg(reg)) {
+                tp_diag_error("TP-E201", loc,
+                    "Invalid register in asm 'in()' directive",
+                    "Use a valid x86_64 register (rax, rbx, rcx, rdx, rsi, rdi, rbp, r8-r15, etc.)");
+                continue;
+            }
+            if (is_stack_pointer(reg)) {
+                tp_diag_error("TP-E201", loc,
+                    "Stack pointer (rsp) cannot be used as an asm input register",
+                    "Use a general-purpose register instead of rsp");
+                continue;
+            }
             int off = cg_local_offset(cg, var);
             emit_fmt(&cg->e, "\tmov %s, [rbp%+d]\n", reg, off);
             continue;
         }
         if (sscanf(s, "out(%15[^)]) %63s", reg, var) == 2) {
+            if (!is_valid_reg(reg)) {
+                tp_diag_error("TP-E201", loc,
+                    "Invalid register in asm 'out()' directive",
+                    "Use a valid x86_64 register");
+                continue;
+            }
+            if (is_stack_pointer(reg)) {
+                tp_diag_error("TP-E201", loc,
+                    "Stack pointer (rsp) cannot be used as an asm output register",
+                    "Use a general-purpose register instead of rsp");
+                continue;
+            }
             if (nout < sizeof(outs) / sizeof(outs[0])) {
                 outs[nout].reg = arena_strndup(cg->e.arena, reg, strlen(reg));
                 outs[nout].var = arena_strndup(cg->e.arena, var, strlen(var));
@@ -535,7 +567,21 @@ static void cg_emit_asm_block(Cg *cg, const char *body) {
             }
             continue;
         }
-        if (sscanf(s, "clobber %15s", reg) == 1) continue;
+        if (sscanf(s, "clobber %15s", reg) == 1) {
+            if (!is_valid_reg(reg)) {
+                tp_diag_error("TP-E201", loc,
+                    "Invalid register in asm 'clobber' directive",
+                    "Use a valid x86_64 register");
+                continue;
+            }
+            if (is_stack_pointer(reg)) {
+                tp_diag_error("TP-E201", loc,
+                    "Stack pointer (rsp) cannot be listed as a clobbered register",
+                    "Do not clobber rsp; it would corrupt the stack frame");
+                continue;
+            }
+            continue;
+        }
         /* raw instruction, emit verbatim */
         emit_fmt(&cg->e, "\t%s\n", s);
     }
@@ -680,7 +726,7 @@ static void cg_stmt(Cg *cg, TpStmt *s) {
             break;
         }
         case TP_STMT_ASM:
-            cg_emit_asm_block(cg, s->data.asm_.body);
+            cg_emit_asm_block(cg, s->data.asm_.body, &s->loc);
             break;
         case TP_STMT_QUEUE: {
             cg_queue_enter(cg, s->data.queue_.scope);
@@ -894,12 +940,153 @@ static void cg_build_class_layouts(Cg *cg, const TpModule *mod) {
     }
 }
 
-int tp_codegen_emit_module(const TpModule *mod, const char *out_path) {
+/*--------------------------------------------------------------------------
+ * Valid x86_64 general-purpose registers (for asm block validation)
+ *------------------------------------------------------------------------*/
+
+static const char *valid_gprs[] = {
+    "rax", "rbx", "rcx", "rdx",
+    "rsi", "rdi", "rbp", "rsp",
+    "r8",  "r9",  "r10", "r11",
+    "r12", "r13", "r14", "r15",
+    /* byte/word/dword aliases */
+    "al", "bl", "cl", "dl",
+    "ah", "bh", "ch", "dh",
+    "sil", "dil", "bpl", "spl",
+    "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b",
+    "ax", "bx", "cx", "dx",
+    "si", "di", "bp", "sp",
+    "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w",
+    "eax", "ebx", "ecx", "edx",
+    "esi", "edi", "ebp", "esp",
+    "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d",
+};
+
+static bool is_valid_reg(const char *reg) {
+    for (size_t i = 0; i < sizeof(valid_gprs) / sizeof(valid_gprs[0]); i++)
+        if (strcmp(reg, valid_gprs[i]) == 0) return true;
+    return false;
+}
+
+static bool is_stack_pointer(const char *reg) {
+    return strcmp(reg, "rsp") == 0 || strcmp(reg, "sp") == 0 ||
+           strcmp(reg, "esp") == 0 || strcmp(reg, "spl") == 0;
+}
+
+/*--------------------------------------------------------------------------
+ * Peephole optimizer
+ *
+ * Eliminates:
+ *   - redundant consecutive `push reg` / `pop reg` pairs (same register)
+ *   - redundant `mov reg, reg` instructions (same source and destination)
+ *------------------------------------------------------------------------*/
+
+static bool cg_is_push_pop_pair(const char *a, const char *b) {
+    /* Match: "\tpush rax" and "\tpop rax" */
+    const char *pa = a;
+    const char *pb = b;
+    while (*pa == ' ' || *pa == '\t') pa++;
+    while (*pb == ' ' || *pb == '\t') pb++;
+    if (strncmp(pa, "push ", 5) != 0) return false;
+    if (strncmp(pb, "pop ", 4) != 0) return false;
+    const char *ra = pa + 5;
+    const char *rb = pb + 4;
+    char reg_a[16] = {0};
+    char reg_b[16] = {0};
+    int na = 0, nb = 0;
+    while (*ra && *ra != '\n' && *ra != '\r' && na < 15) reg_a[na++] = *ra++;
+    while (*rb && *rb != '\n' && *rb != '\r' && nb < 15) reg_b[nb++] = *rb++;
+    reg_a[na] = '\0'; reg_b[nb] = '\0';
+    return strcmp(reg_a, reg_b) == 0;
+}
+
+static bool cg_is_mov_same_reg(const char *insn) {
+    const char *p = insn;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "mov ", 4) != 0) return false;
+    p += 4;
+    /* destination register */
+    char dst[16] = {0}; char src[16] = {0};
+    int nd = 0, ns = 0;
+    while (*p && *p != ',' && *p != '\n' && *p != '\r' && nd < 15)
+        dst[nd++] = *p++;
+    if (*p != ',') return false;
+    p++; /* skip ',' */
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != '\n' && *p != '\r' && ns < 15)
+        src[ns++] = *p++;
+    dst[nd] = '\0'; src[ns] = '\0';
+    return strcmp(dst, src) == 0;
+}
+
+/* Peephole optimizer: eliminates push/pop pairs and mov reg, reg.
+ * Processes the buffer line by line, rewriting in place. */
+static void cg_peephole_optimize(Emit *e) {
+    if (e->len == 0) return;
+
+    char *src = e->buf;
+    size_t srclen = e->len;
+
+    /* Split into lines (pointers into the original buffer). */
+    #define MAX_LINES 8192
+    const char *lines[MAX_LINES];
+    size_t line_lens[MAX_LINES];
+    size_t nlines = 0;
+
+    size_t pos = 0;
+    while (pos < srclen) {
+        size_t start = pos;
+        while (pos < srclen && src[pos] != '\n') pos++;
+        size_t linelen = pos - start;
+        if (pos < srclen) pos++; /* skip newline */
+        if (linelen == 0) continue;
+        lines[nlines] = src + start;
+        line_lens[nlines] = linelen;
+        nlines++;
+        if (nlines >= MAX_LINES) break;
+    }
+
+    /* Build output: skip lines matching peephole patterns. */
+    size_t out = 0;
+    size_t i = 0;
+    while (i < nlines) {
+        const char *cur = lines[i];
+
+        /* Skip redundant `mov reg, reg`. */
+        if (cg_is_mov_same_reg(cur)) {
+            i++;
+            continue;
+        }
+
+        /* Skip redundant `push reg` / `pop reg` pair. */
+        if (i + 1 < nlines) {
+            if (cg_is_push_pop_pair(cur, lines[i + 1])) {
+                i += 2; /* skip both instructions */
+                continue;
+            }
+        }
+
+        /* Copy line to output. */
+        size_t curlen = line_lens[i];
+        if (out + curlen + 1 > e->cap) break;
+        memcpy(e->buf + out, cur, curlen);
+        e->buf[out + curlen] = '\n';
+        out += curlen + 1;
+        i++;
+    }
+
+    e->len = out;
+    e->buf[out] = '\0';
+    #undef MAX_LINES
+}
+
+int tp_codegen_emit_module(const TpModule *mod, const char *out_path,
+                           const char *source_file) {
     TaipanArena *arena = arena_create(1 << 22);
     Cg cg; memset(&cg, 0, sizeof(cg));
     cg.mod = mod;
     cg.dwarf = true;
-    cg.source_file = out_path;
+    cg.source_file = source_file ? source_file : out_path;
     emit_init(&cg.e, arena);
 
     /* Collect every string literal so we can emit it to .rodata with a
@@ -966,6 +1153,9 @@ int tp_codegen_emit_module(const TpModule *mod, const char *out_path) {
 
     emit_puts(&cg.e, "\nsection .note.GNU-stack noalloc noexec nowrite progbits\n");
 
+    /* Run peephole optimizations on the emitted assembly. */
+    cg_peephole_optimize(&cg.e);
+
     FILE *f = fopen(out_path, "w");
     if (!f) {
         tp_diag_error("TP-E2001", NULL, "cannot open output file", out_path);
@@ -976,10 +1166,15 @@ int tp_codegen_emit_module(const TpModule *mod, const char *out_path) {
     return 0;
 }
 
-int tp_codegen_emit_object(const TpModule *mod, const char *out_path) {
-    return tp_codegen_emit_module(mod, out_path);
+int tp_codegen_emit_object(const TpModule *mod, const char *out_path,
+                           const char *source_file) {
+    return tp_codegen_emit_module(mod, out_path, source_file);
 }
 
 void tp_codegen_set_dwarf(bool enabled) {
     (void)enabled;
+}
+
+void tp_codegen_set_source_file(const char *source_file) {
+    (void)source_file;
 }

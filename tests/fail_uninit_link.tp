@@ -1,0 +1,10 @@
+class Node {
+    pub id: u64
+    pub next: Node
+}
+
+fn main() {
+    let cursor: link Node
+    let val = cursor->next
+    return 0
+}

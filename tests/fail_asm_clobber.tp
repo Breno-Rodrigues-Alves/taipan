@@ -1,0 +1,14 @@
+extern "C" {
+    fn printf(fmt: *u8, val: u64) -> i32
+}
+
+fn main() {
+    let x: u64 = 5
+    asm (x86_64) {
+        in(rax) x
+        clobber rsp
+        mov rax, rax
+    }
+    printf("x: %lu\n", x)
+    return 0
+}

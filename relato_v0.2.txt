@@ -1,0 +1,85 @@
+breno@Biostar-A520MT:~/taipan$ make clean
+rm -rf build taipanc libtaipan_rt.a
+rm -rf /tmp/opencode/*.tp.out 2>/dev/null || true
+breno@Biostar-A520MT:~/taipan$ make all
+mkdir -p build
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -c src/main.c -o build/main.o
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -c src/arena.c -o build/arena.o
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -c src/tp_math.c -o build/tp_math.o
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -c src/diag.c -o build/diag.o
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -c src/ast.c -o build/ast.o
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -c src/lexer.c -o build/lexer.o
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -c src/parser.c -o build/parser.o
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -c src/safety_qmm.c -o build/safety_qmm.o
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -c src/codegen_x64.c -o build/codegen_x64.o
+nasm -f elf64 -g -F dwarf -Werror src/lexer_simd.s -o build/lexer_simd.o
+clang -std=c17 -Wall -Wextra -Werror -pedantic -fno-builtin -O2 -Iinclude -o taipanc build/main.o build/arena.o build/tp_math.o build/diag.o build/ast.o build/lexer.o build/parser.o build/safety_qmm.o build/codegen_x64.o build/lexer_simd.o
+nasm -f elf64 -g -F dwarf -Werror runtime/qmm_core.s -o build/qmm_core.o
+ar rcs libtaipan_rt.a build/qmm_core.o
+breno@Biostar-A520MT:~/taipan$ make test
+=== Taipan v0.2.0 Test Suite ===
+--- Positive tests (must build & run) ---
+set -e; \
+for t in tests/test_*.tp; do \
+	echo "=== $t ==="; \
+	./taipanc build "$t" -o "/tmp/opencode/$(basename "$t" .tp)"; \
+	echo "--- Running ---"; \
+	/tmp/opencode/$(basename "$t" .tp); \
+done
+=== tests/test_hello_abi.tp ===
+[taipanc] built /tmp/opencode/test_hello_abi
+--- Running ---
+Result: 144
+=== tests/test_import_io.tp ===
+[taipanc] built /tmp/opencode/test_import_io
+--- Running ---
+Hello, World!
+=== tests/test_inline_asm.tp ===
+[taipanc] built /tmp/opencode/test_inline_asm
+--- Running ---
+Result: 144
+=== tests/test_queue_safety.tp ===
+[taipanc] built /tmp/opencode/test_queue_safety
+--- Running ---
+removed: 1
+=== tests/test_while_loop.tp ===
+[taipanc] built /tmp/opencode/test_while_loop
+--- Running ---
+count: 5
+--- Negative tests (must fail with expected TP-E code) ---
+set +e; \
+for t in tests/fail_*.tp; do \
+	name=$(basename "$t"); \
+	case "$name" in \
+		fail_queue_escape.tp) expect="TP-E104" ;; \
+		fail_uninit_link.tp)   expect="TP-E105" ;; \
+		fail_asm_clobber.tp)   expect="TP-E201" ;; \
+		fail_type_mismatch.tp) expect="TP-E012" ;; \
+		*) expect="TP-E" ;; \
+	esac; \
+	echo "=== $t (expect $expect) ==="; \
+	./taipanc build "$t" -o "/tmp/opencode/$(basename "$t" .tp)" \
+		>/tmp/opencode/$(basename "$t" .tp).out 2>&1; \
+	rc=$?; \
+	if [ $rc -eq 0 ]; then \
+		echo "FAIL: $t compiled successfully but should have failed"; \
+		exit 1; \
+	fi; \
+	if ! grep -q "$expect" /tmp/opencode/$(basename "$t" .tp).out; then \
+		echo "FAIL: $t missing expected $expect diagnostic"; \
+		cat /tmp/opencode/$(basename "$t" .tp).out; \
+		exit 1; \
+	fi; \
+	echo "OK: $t failed with $expect"; \
+done
+=== tests/fail_asm_clobber.tp (expect TP-E201) ===
+OK: tests/fail_asm_clobber.tp failed with TP-E201
+=== tests/fail_queue_escape.tp (expect TP-E104) ===
+OK: tests/fail_queue_escape.tp failed with TP-E104
+=== tests/fail_type_mismatch.tp (expect TP-E012) ===
+OK: tests/fail_type_mismatch.tp failed with TP-E012
+=== tests/fail_uninit_link.tp (expect TP-E105) ===
+OK: tests/fail_uninit_link.tp failed with TP-E105
+set -e;
+=== All tests passed ===
+breno@Biostar-A520MT:~/taipan$

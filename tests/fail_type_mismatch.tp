@@ -1,0 +1,5 @@
+fn main() {
+    let x: u64 = 5
+    let y: bool = x
+    return 0
+}

@@ -1,11 +1,11 @@
-# Taipan Programming Language — v0.1 Prototype (`taipanc`)
+# Taipan Programming Language — v0.2.0 (`taipanc`)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Taipan is a compiled, general-purpose, systems-level programming language with
-English syntax. This is the first ultra-stable prototype compiler (`taipanc`),
-implemented strictly in C17 and x86_64 NASM assembly with **zero external
-dependencies** (no LLVM, no Flex/Bison, no libm).
+English syntax. This is the v0.2.0 refinement release of the Taipan compiler
+(`taipanc`), implemented strictly in C17 and x86_64 NASM assembly with **zero
+external dependencies** (no LLVM, no Flex/Bison, no libm).
 
 ## Features
 
@@ -22,11 +22,30 @@ dependencies** (no LLVM, no Flex/Bison, no libm).
   logic and flow invariants during compilation with zero runtime overhead.
 - **Full C-ABI compatibility** from day one (`extern "C"`, `export`, C-compatible
   struct layouts).
+- **Safe temporary build artifacts**: `.asm` and `.o` intermediates are emitted
+  to `/tmp/taipan_<pid>_<basename>/` and auto-cleaned after linking; use
+  `--emit-asm` or `--keep-temps` to preserve them.
+- **Official system installation**: `make install` places `taipanc` in
+  `/usr/local/bin`, `libtaipan_rt.a` in `/usr/local/lib`, shell completions in
+  their system directories, and editor syntax files in
+  `/usr/local/share/taipan/editor/`.
+- **Hardened negative testing**: `make test` runs positive tests (must build
+  & pass) and negative `tests/fail_*.tp` tests (must fail with exact `TP-E*`
+  codes), proving queue safety, link initialization, asm register validation,
+  and type compatibility.
+- **Source-level LLDB debugging**: valid NASM `[file]`/`[loc]` debug directives
+  produce DWARF `.debug_line` tables, enabling
+  `lldb -b -o "b foo.tp:N" -o "run"`.
+- **Peephole optimizer**: removes redundant `push`/`pop` pairs and
+  `mov reg,reg` from emitted assembly.
+- **While loop hardening**: all loop-carried variables live in stack frame
+  slots (`[rbp - offset]`) and are reloaded every iteration, surviving calls
+  and inline asm.
 
 ## Repository structure
 
 ```
-taipan-0.1/
+taipan-0.2/
 ├── Makefile                     # Builds 'taipanc' and 'libtaipan_rt.a'
 ├── README.md                    # this file
 ├── include/                     # public headers
@@ -60,8 +79,14 @@ taipan-0.1/
 │   └── taipan.fish              # Fish completion
 └── tests/
     ├── test_hello_abi.tp        # extern "C" + export functions
+    ├── test_import_io.tp        # io.print built-in
+    ├── test_inline_asm.tp       # typed inline assembly blocks
     ├── test_queue_safety.tp     # QMM short/medium/persistent + link ops
-    └── test_inline_asm.tp       # typed inline assembly blocks
+    ├── test_while_loop.tp       # 5-iteration loop with calls & inline asm
+    ├── fail_queue_escape.tp     # must fail with TP-E104
+    ├── fail_uninit_link.tp      # must fail with TP-E105
+    ├── fail_asm_clobber.tp      # must fail with TP-E201
+    └── fail_type_mismatch.tp    # must fail with TP-E012
 ```
 
 ## Build
@@ -79,6 +104,26 @@ The compiler itself is built with:
 and assembly with:
 `-f elf64 -g -F dwarf`
 
+## Installation
+
+```sh
+make                   # builds taipanc and libtaipan_rt.a
+sudo make install      # install to /usr/local
+taipanc --version      # Taipan 0.2.0 (x86_64-linux-gnu)
+```
+
+Installs:
+- `taipanc` → `/usr/local/bin/taipanc`
+- `libtaipan_rt.a` → `/usr/local/lib/libtaipan_rt.a`
+- Shell completions → `/etc/bash_completion.d/taipanc`,
+  `/usr/local/share/zsh/site-functions/_taipan`,
+  `/etc/fish/completions/taipanc.fish`
+- Editor syntax files → `/usr/local/share/taipan/editor/`
+
+```sh
+sudo make uninstall    # remove all installed files
+```
+
 ## CLI usage
 
 ```sh
@@ -89,11 +134,13 @@ taipanc completions <bash|zsh|fish>    print a shell completion script
 taipanc --explain <file.tp>             enable pedagogical logic mentor insights
 taipanc --highlight <file.tp>           print ANSI-highlighted source
 taipanc -g                                emit debug info (DWARF)
+taipanc --emit-asm <file.tp> -o <out>   keep generated .asm in user-visible location
+taipanc --keep-temps <file.tp> -o <out> preserve .asm and .o after linking
 taipanc --help                           show help
 taipanc --version                        show version
 ```
 
-## Example valid Taipan 0.1 program
+## Example valid Taipan program
 
 ```taipan
 extern "C" {
@@ -139,20 +186,20 @@ fn main() {
 make test
 ```
 
-This compiles and runs every `.tp` file in `tests/` and verifies DWARF line
-symbols via LLDB (when LLDB is available).
+This runs positive tests (`tests/test_*.tp`, must build & execute successfully)
+and negative tests (`tests/fail_*.tp`, must fail with the expected `TP-E*`
+diagnostic code and zero compiler crashes).
 
 ## DWARF / LLDB debugging
 
-Generated assembly emits DWARF `.file` and `.loc` directives so you can debug
-a compiled `.tp` program at the source level:
+Generated assembly emits NASM `[file]` and `[loc]` debug directives that NASM
+translates into DWARF `.debug_line` tables, enabling source-level debugging in
+LLDB:
 
 ```sh
 taipanc build -g example.tp -o example
-lldb example
-(lldb) target create "example"
-(lldb) b main
-(lldb) run
+lldb -b -o "b example.tp:6" -o "run" ./example
+# Breakpoint resolves at the exact source line (v0.2.0)
 ```
 
 ## License
